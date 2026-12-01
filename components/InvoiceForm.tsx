@@ -328,29 +328,32 @@ export const InvoiceForm: React.FC<InvoiceFormProps> = ({
 
         // Resolve Sender (From) dropdown match
         const invoiceFrom = sourceInvoice.companyInfo;
+        const senderNameToMatch = (invoiceFrom?.companyName || sourceInvoice.company || '').trim();
         let finalCompany = sourceInvoice.company || (invoiceFrom?.companyName || '');
         let resolvedInvoiceFormat = invoiceFrom?.invoiceFormat || '';
+        let matchedFromCompany: DummyCompany | undefined;
+        let matchedDynamicSender: (CompanyInfo & { fromEmail?: string }) | undefined;
 
-        if (invoiceFrom && invoiceFrom.companyName) {
-            const senderNameLower = invoiceFrom.companyName.toLowerCase();
-            const fromMatch = FROM_COMPANIES.find(c => c.companyName.toLowerCase() === senderNameLower);
-            const dynamicFromMatch = dynamicSenders.find(c => c.companyName.toLowerCase() === senderNameLower);
+        if (senderNameToMatch) {
+            const senderNameLower = senderNameToMatch.toLowerCase();
+            matchedFromCompany = FROM_COMPANIES.find(c => c.companyName.toLowerCase() === senderNameLower);
+            matchedDynamicSender = dynamicSenders.find(c => c.companyName.toLowerCase() === senderNameLower);
 
-            if (fromMatch) {
-                setSelectedFromId(fromMatch.id);
+            if (matchedFromCompany) {
+                setSelectedFromId(matchedFromCompany.id);
                 setIsOtherFrom(false);
-                finalCompany = fromMatch.companyName;
-                if (!resolvedInvoiceFormat) resolvedInvoiceFormat = fromMatch.invoiceFormat;
-            } else if (dynamicFromMatch) {
-                const dynamicId = `dynamic-from-${dynamicFromMatch.companyName}`;
+                finalCompany = matchedFromCompany.companyName;
+                if (!resolvedInvoiceFormat) resolvedInvoiceFormat = matchedFromCompany.invoiceFormat;
+            } else if (matchedDynamicSender) {
+                const dynamicId = `dynamic-from-${matchedDynamicSender.companyName}`;
                 setSelectedFromId(dynamicId);
                 setIsOtherFrom(false);
-                finalCompany = dynamicFromMatch.companyName;
-                if (!resolvedInvoiceFormat) resolvedInvoiceFormat = generateDynamicPrefix(dynamicFromMatch.companyName);
+                finalCompany = matchedDynamicSender.companyName;
+                if (!resolvedInvoiceFormat) resolvedInvoiceFormat = generateDynamicPrefix(matchedDynamicSender.companyName);
             } else {
                 setSelectedFromId('other');
                 setIsOtherFrom(true);
-                finalCompany = invoiceFrom.companyName;
+                finalCompany = senderNameToMatch;
                 if (!resolvedInvoiceFormat) {
                     const numMatch = sourceInvoice.invoiceNumber?.match(/^(.*?)(\d+)$/);
                     resolvedInvoiceFormat = numMatch ? numMatch[1] : generateDynamicPrefix(finalCompany);
@@ -388,21 +391,80 @@ export const InvoiceForm: React.FC<InvoiceFormProps> = ({
         setErrors({});
         setDraftRestored(false);
 
-        if (invoiceFrom?.bankDetails) {
-            setBankDetails({ ...invoiceFrom.bankDetails });
-        } else {
+        const normalizeBankDetails = (b?: Partial<BankDetails> | null): BankDetails => ({
+            bankName: b?.bankName || '',
+            accountNumber: b?.accountNumber || '',
+            accountHolderName: b?.accountHolderName || '',
+            ifscCode: b?.ifscCode || '',
+            swiftCode: b?.swiftCode || '',
+            bankCode: b?.bankCode || '',
+            branchName: b?.branchName || '',
+            branchCode: b?.branchCode || '',
+            accountType: b?.accountType || ''
+        });
+
+        const baseBank = invoiceFrom?.bankDetails
+            ? normalizeBankDetails(invoiceFrom.bankDetails)
+            : normalizeBankDetails(matchedFromCompany?.bankDetails || matchedDynamicSender?.bankDetails);
+
+        // Enrich any missing bank fields (e.g., swiftCode / bankCode) from matching company default or saved bank account
+        const fallbackBankSource =
+            (matchedFromCompany?.bankDetails &&
+                (matchedFromCompany.bankDetails.accountNumber === baseBank.accountNumber ||
+                    matchedFromCompany.bankDetails.bankName?.toLowerCase() === baseBank.bankName?.toLowerCase())
+                ? matchedFromCompany.bankDetails
+                : undefined) ||
+            availableBankAccounts.find(acc =>
+                baseBank.accountNumber &&
+                acc.accountNumber?.trim() === baseBank.accountNumber.trim()
+            );
+
+        if (fallbackBankSource) {
             setBankDetails({
-                bankName: '',
-                accountNumber: '',
-                accountHolderName: '',
-                ifscCode: '',
-                swiftCode: '',
-                bankCode: '',
-                branchName: '',
-                branchCode: '',
-                accountType: ''
+                bankName: baseBank.bankName || fallbackBankSource.bankName || '',
+                accountNumber: baseBank.accountNumber || fallbackBankSource.accountNumber || '',
+                accountHolderName: baseBank.accountHolderName || fallbackBankSource.accountHolderName || '',
+                ifscCode: baseBank.ifscCode || fallbackBankSource.ifscCode || '',
+                swiftCode: baseBank.swiftCode || fallbackBankSource.swiftCode || '',
+                bankCode: baseBank.bankCode || fallbackBankSource.bankCode || '',
+                branchName: baseBank.branchName || fallbackBankSource.branchName || '',
+                branchCode: baseBank.branchCode || fallbackBankSource.branchCode || '',
+                accountType: baseBank.accountType || fallbackBankSource.accountType || ''
             });
+            const matchedId = (fallbackBankSource as BankAccount).id;
+            if (typeof matchedId === 'string' && matchedId) {
+                setSelectedBankAccountId(matchedId);
+            }
+        } else {
+            setBankDetails(baseBank);
         }
+
+        const resolvedFromEmail =
+            sourceInvoice.fromEmail?.trim() ||
+            invoiceFrom?.fromEmail?.trim() ||
+            matchedFromCompany?.fromEmail?.trim() ||
+            matchedDynamicSender?.fromEmail?.trim() ||
+            (companyInfo?.companyName?.toLowerCase() === finalCompany.toLowerCase() ? companyInfo?.fromEmail?.trim() : '') ||
+            '';
+
+        const resolvedCompanyInfo: CompanyInfo | undefined = invoiceFrom
+            ? {
+                ...invoiceFrom,
+                fromEmail: resolvedFromEmail || invoiceFrom.fromEmail || '',
+                invoiceFormat: resolvedInvoiceFormat || invoiceFrom.invoiceFormat || 'INV-'
+            }
+            : (matchedFromCompany
+                ? {
+                    id: matchedFromCompany.id,
+                    companyName: matchedFromCompany.companyName,
+                    companyAddress: matchedFromCompany.companyAddress,
+                    companyLogoUrl: matchedFromCompany.companyLogoUrl,
+                    signatureUrl: matchedFromCompany.signatureUrl,
+                    fromEmail: resolvedFromEmail,
+                    invoiceFormat: resolvedInvoiceFormat || matchedFromCompany.invoiceFormat,
+                    bankDetails: baseBank
+                }
+                : undefined);
 
         const rawServices = (sourceInvoice.services || []).map((service, index) => {
             const isFirstRow = index === 0;
@@ -431,22 +493,18 @@ export const InvoiceForm: React.FC<InvoiceFormProps> = ({
                 date: newDate,
                 dueDate: newDueDate,
                 company: finalCompany,
+                fromEmail: resolvedFromEmail,
                 services: mappedServices,
-                signatureUrl: sourceInvoice.signatureUrl || invoiceFrom?.signatureUrl || '',
-                companyInfo: invoiceFrom ? {
-                    ...invoiceFrom,
-                    invoiceFormat: resolvedInvoiceFormat || invoiceFrom.invoiceFormat || 'INV-'
-                } : undefined
+                signatureUrl: sourceInvoice.signatureUrl || invoiceFrom?.signatureUrl || matchedFromCompany?.signatureUrl || '',
+                companyInfo: resolvedCompanyInfo
             });
         } else {
             setFormData({
                 ...sourceInvoice,
                 company: finalCompany,
+                fromEmail: resolvedFromEmail,
                 services: mappedServices,
-                companyInfo: invoiceFrom ? {
-                    ...invoiceFrom,
-                    invoiceFormat: resolvedInvoiceFormat || invoiceFrom.invoiceFormat || 'INV-'
-                } : undefined
+                companyInfo: resolvedCompanyInfo
             });
         }
 
@@ -462,6 +520,43 @@ export const InvoiceForm: React.FC<InvoiceFormProps> = ({
             setCountry(sourceInvoice.country);
         }
     }, [selectedInvoice, copiedInvoice, dynamicClientCompanies, dynamicClientEmployees, dynamicSenders]);
+
+    // Enrich missing bank fields (e.g. swiftCode, bankCode) once saved bank accounts finish loading
+    useEffect(() => {
+        if ((!selectedInvoice && !copiedInvoice) || availableBankAccounts.length === 0) return;
+        const currentAccNum = bankDetails.accountNumber?.trim();
+        if (!currentAccNum) return;
+
+        const matchingAccount = availableBankAccounts.find(
+            acc => acc.accountNumber?.trim() === currentAccNum
+        );
+        if (!matchingAccount) return;
+
+        const needsEnrichment =
+            (!bankDetails.swiftCode && matchingAccount.swiftCode) ||
+            (!bankDetails.bankCode && matchingAccount.bankCode) ||
+            (!bankDetails.ifscCode && matchingAccount.ifscCode) ||
+            (!bankDetails.branchCode && matchingAccount.branchCode) ||
+            (!bankDetails.branchName && matchingAccount.branchName) ||
+            (!bankDetails.accountType && matchingAccount.accountType);
+
+        if (needsEnrichment) {
+            setBankDetails(prev => ({
+                ...prev,
+                bankName: prev.bankName || matchingAccount.bankName || '',
+                accountHolderName: prev.accountHolderName || matchingAccount.accountHolderName || '',
+                ifscCode: prev.ifscCode || matchingAccount.ifscCode || '',
+                swiftCode: prev.swiftCode || matchingAccount.swiftCode || '',
+                bankCode: prev.bankCode || matchingAccount.bankCode || '',
+                branchName: prev.branchName || matchingAccount.branchName || '',
+                branchCode: prev.branchCode || matchingAccount.branchCode || '',
+                accountType: prev.accountType || matchingAccount.accountType || ''
+            }));
+        }
+        if (!selectedBankAccountId && matchingAccount.id) {
+            setSelectedBankAccountId(matchingAccount.id);
+        }
+    }, [availableBankAccounts, selectedInvoice, copiedInvoice, bankDetails.accountNumber]);
 
 
     useEffect(() => {
@@ -1247,6 +1342,7 @@ export const InvoiceForm: React.FC<InvoiceFormProps> = ({
             clientType: clientType,
             companyInfo: formData.companyInfo ? {
                 ...formData.companyInfo,
+                fromEmail: formData.fromEmail?.trim() || formData.companyInfo.fromEmail || '',
                 companyAddress: formData.companyInfo.companyAddress ? formData.companyInfo.companyAddress.slice(0, 500) : '',
                 companyLogoUrl: finalLogoUrl,
                 signatureUrl: finalSignatureUrl,
