@@ -124,6 +124,10 @@ export const InvoicesPage: React.FC = () => {
         setShowPreview(true);
     }, []);
 
+    const handleCopyClick = useCallback((invoice: Invoice) => {
+        navigate('/dashboard', { state: { copyInvoice: invoice, invoices } });
+    }, [navigate, invoices]);
+
     // Helper to normalize any date string to YYYY-MM-DD
     const normalizeToYYYYMMDD = (dateStr: any): string => {
         if (!dateStr) return '';
@@ -325,8 +329,9 @@ export const InvoicesPage: React.FC = () => {
                             invoices={filteredInvoices}
                             onEdit={(invoice) => {
                                 // Navigate to dashboard with invoice data to pre-fill the form
-                                navigate('/dashboard', { state: { editInvoice: invoice } });
+                                navigate('/dashboard', { state: { editInvoice: invoice, invoices } });
                             }}
+                            onCopy={handleCopyClick}
                             onDelete={handleDeleteClick}
                             onDownload={handleDownloadClick}
                             onPreview={handlePreviewClick}
@@ -421,13 +426,27 @@ export const InvoicesPage: React.FC = () => {
                             </div>
 
                             {/* Preview Footer */}
-                            <div className="bg-white px-8 py-6 border-t border-gray-200 flex justify-center">
+                            <div className="bg-white px-8 py-6 border-t border-gray-200 flex flex-wrap justify-center gap-4">
                                 <button
                                     type="button"
                                     onClick={() => setShowPreview(false)}
                                     className="px-10 py-3.5 border-2 border-gray-200 text-gray-700 rounded-2xl font-bold hover:bg-gray-50 transition-all flex items-center justify-center gap-2"
                                 >
                                     Close Preview
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        const targetInvoice = previewInvoice;
+                                        setShowPreview(false);
+                                        handleCopyClick(targetInvoice);
+                                    }}
+                                    className="px-8 py-3.5 bg-gradient-to-r from-indigo-600 to-purple-600 text-white rounded-2xl font-bold hover:from-indigo-700 hover:to-purple-700 shadow-lg shadow-indigo-500/20 transition-all flex items-center justify-center gap-2"
+                                >
+                                    <svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z" />
+                                    </svg>
+                                    Copy Invoice
                                 </button>
                             </div>
                         </div>

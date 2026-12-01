@@ -20,20 +20,34 @@ export const Dashboard: React.FC = () => {
     const { country, setCountry } = useCountry();
     const { companyInfo, user } = useAuth();
     const [selectedInvoice, setSelectedInvoice] = useState<Invoice | null>(null);
+    const [copiedInvoice, setCopiedInvoice] = useState<Invoice | null>(null);
     const [error, setError] = useState<string | null>(null);
-    const [invoices, setInvoices] = useState<Invoice[]>([]);
+    const [invoices, setInvoices] = useState<Invoice[]>(() => {
+        const navState = location.state as { invoices?: Invoice[] } | null;
+        return Array.isArray(navState?.invoices) ? navState.invoices : [];
+    });
 
     // Load invoices to maintain count for ID generation
     React.useEffect(() => {
         loadInvoices();
     }, [user?.id]); // Reload when user changes
 
-    // Check for edit invoice in location state
+    // Check for edit or copy invoice in location state
     React.useEffect(() => {
-        const state = location.state as { editInvoice?: Invoice };
+        const state = location.state as { editInvoice?: Invoice; copyInvoice?: Invoice; invoices?: Invoice[] } | null;
+        if (state?.invoices && Array.isArray(state.invoices)) {
+            setInvoices(state.invoices);
+        }
         if (state?.editInvoice) {
             setSelectedInvoice(state.editInvoice);
+            setCopiedInvoice(null);
             // Clear state so navigation/refresh doesn't re-select it
+            navigate(location.pathname, { replace: true, state: {} });
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+        } else if (state?.copyInvoice) {
+            setSelectedInvoice(null);
+            setCopiedInvoice(state.copyInvoice);
+            // Clear state so navigation/refresh doesn't re-copy it
             navigate(location.pathname, { replace: true, state: {} });
             window.scrollTo({ top: 0, behavior: 'smooth' });
         }
@@ -65,6 +79,7 @@ export const Dashboard: React.FC = () => {
                 await createInvoice(invoiceWithData);
             }
             setSelectedInvoice(null);
+            setCopiedInvoice(null);
             setError(null);
             // Navigate back to invoices page to see changes immediately
             navigate('/invoices');
@@ -78,6 +93,10 @@ export const Dashboard: React.FC = () => {
 
     const handleClearSelection = useCallback(() => {
         setSelectedInvoice(null);
+    }, []);
+
+    const handleClearCopied = useCallback(() => {
+        setCopiedInvoice(null);
     }, []);
 
     return (
@@ -132,16 +151,26 @@ export const Dashboard: React.FC = () => {
                     </div>
                 )}
 
-                {/* Create Invoice Section */}
+                {/* Create / Edit / Copy Invoice Section */}
                 <div className="bg-white rounded-xl shadow-sm border border-gray-200 p-6 mb-8">
                     <div className="mb-6">
-                        <h2 className="text-2xl font-bold text-gray-900 mb-2">Create New Invoice</h2>
-                        <p className="text-gray-600">Fill in the form below to create a new invoice</p>
+                        <h2 className="text-2xl font-bold text-gray-900 mb-2">
+                            {selectedInvoice ? 'Edit Invoice' : 'Create New Invoice'}
+                        </h2>
+                        <p className="text-gray-600">
+                            {selectedInvoice
+                                ? 'Update the invoice details below and save your changes'
+                                : copiedInvoice
+                                    ? `Pre-filled from invoice ${copiedInvoice.invoiceNumber} — review and adjust details before creating`
+                                    : 'Fill in the form below to create a new invoice'}
+                        </p>
                     </div>
                     <InvoiceForm
                         onSave={handleSaveInvoice}
                         selectedInvoice={selectedInvoice}
+                        copiedInvoice={copiedInvoice}
                         clearSelection={handleClearSelection}
+                        clearCopiedInvoice={handleClearCopied}
                         invoices={invoices}
                     />
                 </div>

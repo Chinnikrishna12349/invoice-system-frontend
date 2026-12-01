@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { getNextInvoiceNumber } from '../services/apiService';
 import { Invoice, ServiceItem, BankDetails, CompanyInfo, Country } from '../types';
@@ -20,13 +20,17 @@ import { validateCompanyName, COMPANY_NAME_VALIDATION_ERROR, validateEmployeeNam
 interface InvoiceFormProps {
     onSave: (invoice: Invoice) => Promise<void>;
     selectedInvoice?: Invoice | null;
+    copiedInvoice?: Invoice | null;
     clearSelection: () => void;
+    clearCopiedInvoice?: () => void;
     invoices: Invoice[];
 }
 export const InvoiceForm: React.FC<InvoiceFormProps> = ({
     onSave,
     selectedInvoice,
+    copiedInvoice,
     clearSelection,
+    clearCopiedInvoice,
     invoices
 }) => {
     const { t } = useTranslation();
@@ -213,9 +217,72 @@ export const InvoiceForm: React.FC<InvoiceFormProps> = ({
     }, [user?.id]);
 
 
-    // Initialize/Reset Logic
+    const generateDynamicPrefix = (name: string): string => {
+        if (!name.trim()) return 'INV-';
+        const words = name.trim().split(/\s+/);
+        let prefix = '';
+        if (words.length >= 2) {
+            prefix = (words[0][0] + words[1][0]).toUpperCase();
+        } else {
+            prefix = name.trim().substring(0, 3).toUpperCase();
+        }
+        return `INV-${prefix}-`;
+    };
+
+    const formatLocalDate = (d: Date): string => {
+        const year = d.getFullYear();
+        const month = String(d.getMonth() + 1).padStart(2, '0');
+        const day = String(d.getDate()).padStart(2, '0');
+        return `${year}-${month}-${day}`;
+    };
+
+    const computeCopiedDates = (origDateStr?: string, origDueDateStr?: string): { date: string; dueDate: string } => {
+        const today = new Date();
+        let termDays = 45;
+
+        if (origDateStr && origDueDateStr) {
+            const parseSimple = (s: string) => {
+                const m = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+                if (m) return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+                const d = new Date(s);
+                return isNaN(d.getTime()) ? null : d;
+            };
+            const d1 = parseSimple(origDateStr);
+            const d2 = parseSimple(origDueDateStr);
+            if (d1 && d2) {
+                const diff = Math.round((d2.getTime() - d1.getTime()) / (1000 * 60 * 60 * 24));
+                if (diff >= 0 && diff <= 365) {
+                    termDays = diff;
+                }
+            }
+        }
+
+        const newDueDate = new Date(today);
+        newDueDate.setDate(newDueDate.getDate() + termDays);
+
+        return {
+            date: formatLocalDate(today),
+            dueDate: formatLocalDate(newDueDate)
+        };
+    };
+
+    const prevCountryRef = useRef<Country>(country);
+    const skipNextCountryResetRef = useRef(false);
+    const lastHydratedModeKeyRef = useRef<string | null>(null);
+
+    // Initialize/Reset Logic (Create, Edit, or Copy mode)
     useEffect(() => {
-        if (!selectedInvoice) {
+        const sourceInvoice = selectedInvoice || copiedInvoice || null;
+        const mode: 'edit' | 'copy' | 'new' = selectedInvoice ? 'edit' : (copiedInvoice ? 'copy' : 'new');
+        const modeKey = sourceInvoice ? `${mode}:${sourceInvoice.id || sourceInvoice.invoiceNumber || 'item'}` : 'new';
+
+        if (!sourceInvoice) {
+            // Avoid resetting user input when background invoice list finishes loading
+            if (lastHydratedModeKeyRef.current === 'new') {
+                return;
+            }
+            lastHydratedModeKeyRef.current = 'new';
+
             const draft = localStorage.getItem('draftInvoice');
             if (draft) {
                 try {
@@ -243,7 +310,10 @@ export const InvoiceForm: React.FC<InvoiceFormProps> = ({
                 accountNumber: '',
                 accountHolderName: '',
                 ifscCode: '',
+                swiftCode: '',
+                bankCode: '',
                 branchName: '',
+                branchCode: '',
                 accountType: ''
             });
             setSelectedBankAccountId('');
@@ -253,89 +323,165 @@ export const InvoiceForm: React.FC<InvoiceFormProps> = ({
             setIsOtherTo(false);
             setClientType('company');
             setShowTaxToggle(country === 'japan');
-        } else {
-            // Fix Sender (From) restoration
-            const invoiceFrom = selectedInvoice.companyInfo;
-            let finalCompany = selectedInvoice.company || (invoiceFrom?.companyName || '');
+            return;
+        }
 
-            if (invoiceFrom) {
-                const senderNameLower = invoiceFrom.companyName.toLowerCase();
-                const fromMatch = FROM_COMPANIES.find(c => c.companyName.toLowerCase() === senderNameLower);
-                // Ensure dynamicSenders are checked correctly
-                const dynamicFromMatch = dynamicSenders.find(c => c.companyName.toLowerCase() === senderNameLower);
+        // Resolve Sender (From) dropdown match
+        const invoiceFrom = sourceInvoice.companyInfo;
+        let finalCompany = sourceInvoice.company || (invoiceFrom?.companyName || '');
+        let resolvedInvoiceFormat = invoiceFrom?.invoiceFormat || '';
 
-                if (fromMatch) {
-                    setSelectedFromId(fromMatch.id);
-                    setIsOtherFrom(false);
-                    if (invoiceFrom.bankDetails) setBankDetails(invoiceFrom.bankDetails);
-                    finalCompany = fromMatch.companyName;
-                } else if (dynamicFromMatch) {
-                    const dynamicId = `dynamic-from-${dynamicFromMatch.companyName}`;
-                    setSelectedFromId(dynamicId);
-                    setIsOtherFrom(false);
-                    if (invoiceFrom.bankDetails) setBankDetails(invoiceFrom.bankDetails);
-                    finalCompany = dynamicFromMatch.companyName;
-                } else {
-                    setSelectedFromId('other');
-                    setIsOtherFrom(true);
-                    if (invoiceFrom.bankDetails) setBankDetails(invoiceFrom.bankDetails);
-                    finalCompany = invoiceFrom.companyName;
+        if (invoiceFrom && invoiceFrom.companyName) {
+            const senderNameLower = invoiceFrom.companyName.toLowerCase();
+            const fromMatch = FROM_COMPANIES.find(c => c.companyName.toLowerCase() === senderNameLower);
+            const dynamicFromMatch = dynamicSenders.find(c => c.companyName.toLowerCase() === senderNameLower);
+
+            if (fromMatch) {
+                setSelectedFromId(fromMatch.id);
+                setIsOtherFrom(false);
+                finalCompany = fromMatch.companyName;
+                if (!resolvedInvoiceFormat) resolvedInvoiceFormat = fromMatch.invoiceFormat;
+            } else if (dynamicFromMatch) {
+                const dynamicId = `dynamic-from-${dynamicFromMatch.companyName}`;
+                setSelectedFromId(dynamicId);
+                setIsOtherFrom(false);
+                finalCompany = dynamicFromMatch.companyName;
+                if (!resolvedInvoiceFormat) resolvedInvoiceFormat = generateDynamicPrefix(dynamicFromMatch.companyName);
+            } else {
+                setSelectedFromId('other');
+                setIsOtherFrom(true);
+                finalCompany = invoiceFrom.companyName;
+                if (!resolvedInvoiceFormat) {
+                    const numMatch = sourceInvoice.invoiceNumber?.match(/^(.*?)(\d+)$/);
+                    resolvedInvoiceFormat = numMatch ? numMatch[1] : generateDynamicPrefix(finalCompany);
                 }
             }
-            
-            const mappedServices = (selectedInvoice.services || []).map((service, index) => {
-                const isFirstRow = index === 0;
-                return {
-                    ...service,
-                    shift: service.shift || 'Day Shift',
-                    percentage: service.percentage ? service.percentage : (isFirstRow ? 100 : 120)
-                };
-            });
-
-            setFormData({ 
-                ...selectedInvoice, 
-                company: finalCompany,
-                services: mappedServices
-            });
-            const employeeMatch = TO_EMPLOYEES.find(c => c.companyName === selectedInvoice.employeeName) ||
-                dynamicClientEmployees.find(c => c.companyName === selectedInvoice.employeeName);
-            const companyMatch = TO_COMPANIES.find(c => c.companyName === selectedInvoice.employeeName) ||
-                dynamicClientCompanies.find(c => c.companyName === selectedInvoice.employeeName);
-
-            if (employeeMatch) {
-                setClientType('employee');
-                setSelectedToId(employeeMatch.id);
-                setIsOtherTo(false);
-            } else if (companyMatch) {
-                setClientType('company');
-                setSelectedToId(companyMatch.id);
-                setIsOtherTo(false);
-            } else {
-                setClientType(selectedInvoice.clientType || 'company');
-                setIsOtherTo(true);
-                setSelectedToId('other');
-            }
-
-            const isJapan = selectedInvoice.country === 'japan';
-            if (isJapan) {
-                setShowTaxToggle(!!selectedInvoice.showConsumptionTax || (selectedInvoice.taxRate || 0) > 0);
-            }
-
-            if (selectedInvoice.country) {
-                setCountry(selectedInvoice.country);
-            }
         }
-    }, [selectedInvoice, dynamicClientCompanies, dynamicClientEmployees, dynamicSenders]);
+
+        // Resolve Recipient (To) dropdown match
+        const employeeMatch = TO_EMPLOYEES.find(c => c.companyName === sourceInvoice.employeeName) ||
+            dynamicClientEmployees.find(c => c.companyName === sourceInvoice.employeeName);
+        const companyMatch = TO_COMPANIES.find(c => c.companyName === sourceInvoice.employeeName) ||
+            dynamicClientCompanies.find(c => c.companyName === sourceInvoice.employeeName);
+
+        if (employeeMatch) {
+            setClientType('employee');
+            setSelectedToId(employeeMatch.id);
+            setIsOtherTo(false);
+        } else if (companyMatch) {
+            setClientType('company');
+            setSelectedToId(companyMatch.id);
+            setIsOtherTo(false);
+        } else {
+            setClientType(sourceInvoice.clientType || 'company');
+            setIsOtherTo(true);
+            setSelectedToId('other');
+        }
+
+        // If this exact invoice was already hydrated, only refresh dropdown selections above
+        if (lastHydratedModeKeyRef.current === modeKey) {
+            return;
+        }
+        lastHydratedModeKeyRef.current = modeKey;
+
+        setSelectedBankAccountId('');
+        setErrors({});
+        setDraftRestored(false);
+
+        if (invoiceFrom?.bankDetails) {
+            setBankDetails({ ...invoiceFrom.bankDetails });
+        } else {
+            setBankDetails({
+                bankName: '',
+                accountNumber: '',
+                accountHolderName: '',
+                ifscCode: '',
+                swiftCode: '',
+                bankCode: '',
+                branchName: '',
+                branchCode: '',
+                accountType: ''
+            });
+        }
+
+        const rawServices = (sourceInvoice.services || []).map((service, index) => {
+            const isFirstRow = index === 0;
+            return {
+                ...service,
+                id: mode === 'copy' ? `service-${Date.now()}-${index}` : service.id,
+                shift: service.shift || 'Day Shift',
+                percentage: service.percentage ? service.percentage : (isFirstRow ? 100 : 120)
+            };
+        });
+
+        const mappedServices = rawServices.length > 0
+            ? rawServices
+            : [{ id: `service-${Date.now()}`, description: '', shift: 'Day Shift', hours: 0, rate: 0, percentage: 100 }];
+
+        if (mode === 'copy') {
+            const { date: newDate, dueDate: newDueDate } = computeCopiedDates(sourceInvoice.date, sourceInvoice.dueDate);
+            const { id: _id, finalAmount: _finalAmount, roundOff: _roundOff, ...restSource } = sourceInvoice;
+            delete (restSource as Record<string, unknown>).createdAt;
+            delete (restSource as Record<string, unknown>).updatedAt;
+
+            setFormData({
+                ...restSource,
+                id: undefined,
+                invoiceNumber: '',
+                date: newDate,
+                dueDate: newDueDate,
+                company: finalCompany,
+                services: mappedServices,
+                signatureUrl: sourceInvoice.signatureUrl || invoiceFrom?.signatureUrl || '',
+                companyInfo: invoiceFrom ? {
+                    ...invoiceFrom,
+                    invoiceFormat: resolvedInvoiceFormat || invoiceFrom.invoiceFormat || 'INV-'
+                } : undefined
+            });
+        } else {
+            setFormData({
+                ...sourceInvoice,
+                company: finalCompany,
+                services: mappedServices,
+                companyInfo: invoiceFrom ? {
+                    ...invoiceFrom,
+                    invoiceFormat: resolvedInvoiceFormat || invoiceFrom.invoiceFormat || 'INV-'
+                } : undefined
+            });
+        }
+
+        const isJapan = sourceInvoice.country === 'japan';
+        if (isJapan) {
+            setShowTaxToggle(!!sourceInvoice.showConsumptionTax || (sourceInvoice.taxRate || 0) > 0);
+        } else {
+            setShowTaxToggle(false);
+        }
+
+        if (sourceInvoice.country && sourceInvoice.country !== country) {
+            skipNextCountryResetRef.current = true;
+            setCountry(sourceInvoice.country);
+        }
+    }, [selectedInvoice, copiedInvoice, dynamicClientCompanies, dynamicClientEmployees, dynamicSenders]);
 
 
     useEffect(() => {
+        if (prevCountryRef.current === country) {
+            return;
+        }
+        prevCountryRef.current = country;
+
+        if (skipNextCountryResetRef.current) {
+            skipNextCountryResetRef.current = false;
+            return;
+        }
+
         if (!selectedInvoice) {
             setFormData(prev => {
                 const isJapan = country === 'japan';
                 return {
                     ...prev,
                     country: country,
-                    showConsumptionTax: isJapan ? true : prev.showConsumptionTax,
+                    showConsumptionTax: isJapan ? true : false,
                     taxRate: isJapan ? 10 : 18,
                     cgstRate: isJapan ? 0 : 9,
                     sgstRate: isJapan ? 0 : 9
@@ -354,18 +500,6 @@ export const InvoiceForm: React.FC<InvoiceFormProps> = ({
         }
     }, [country, selectedInvoice]);
 
-    const generateDynamicPrefix = (name: string): string => {
-        if (!name.trim()) return 'INV-';
-        const words = name.trim().split(/\s+/);
-        let prefix = '';
-        if (words.length >= 2) {
-            prefix = (words[0][0] + words[1][0]).toUpperCase();
-        } else {
-            prefix = name.trim().substring(0, 3).toUpperCase();
-        }
-        return `INV-${prefix}-`;
-    };
-
     useEffect(() => {
         const fetchNextNumber = () => {
             const currentPrefix = formData.companyInfo?.invoiceFormat || 'INV-';
@@ -379,8 +513,9 @@ export const InvoiceForm: React.FC<InvoiceFormProps> = ({
                 return;
             }
 
-            // Otherwise (Create mode or changed sender in Edit mode), calculate next sequence
-            const regex = new RegExp(`^${currentPrefix}\\d+$`);
+            // Otherwise (Create / Copy mode or changed sender in Edit mode), calculate next sequence
+            const escapedPrefix = currentPrefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+            const regex = new RegExp(`^${escapedPrefix}\\d+$`);
             const relevantInvoices = invoices.filter(inv =>
                 inv.invoiceNumber && regex.test(inv.invoiceNumber)
             );
@@ -1142,6 +1277,8 @@ export const InvoiceForm: React.FC<InvoiceFormProps> = ({
             if (!selectedInvoice) {
                 localStorage.removeItem('dashboard_autosave');
                 localStorage.removeItem('draftInvoice');
+                lastHydratedModeKeyRef.current = 'new';
+                if (clearCopiedInvoice) clearCopiedInvoice();
                 setFormData(getInitialFormData(country));
                 // Reset specialized states
                 setSelectedToId('');
@@ -1213,6 +1350,28 @@ export const InvoiceForm: React.FC<InvoiceFormProps> = ({
                             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M6 18L18 6M6 6l12 12"></path>
                         </svg>
                     </button>
+                </div>
+            )}
+
+            {copiedInvoice && !selectedInvoice && (
+                <div className="bg-indigo-50 border border-indigo-200 text-indigo-900 px-4 py-3 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-sm animate-in fade-in slide-in-from-top-2">
+                    <div className="flex items-center gap-3">
+                        <svg className="w-5 h-5 shrink-0 text-indigo-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z" />
+                        </svg>
+                        <p className="text-sm font-medium">
+                            Copied details from <span className="font-bold">{copiedInvoice.invoiceNumber}</span>. Invoice number and dates have been updated for the new invoice.
+                        </p>
+                    </div>
+                    {clearCopiedInvoice && (
+                        <button
+                            type="button"
+                            onClick={clearCopiedInvoice}
+                            className="text-xs font-semibold text-indigo-700 hover:text-indigo-900 bg-white border border-indigo-200 px-3 py-1.5 rounded-lg shadow-sm whitespace-nowrap self-start sm:self-auto transition-colors"
+                        >
+                            Clear &amp; Start Fresh
+                        </button>
+                    )}
                 </div>
             )}
 

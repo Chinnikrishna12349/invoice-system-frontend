@@ -10,12 +10,13 @@ import { SendEmailModal } from './SendEmailModal';
 interface InvoiceListProps {
     invoices: Invoice[];
     onEdit?: (invoice: Invoice) => void;
+    onCopy?: (invoice: Invoice) => void;
     onDelete: (id: string) => void;
     onDownload: (invoice: Invoice) => void;
     onPreview: (invoice: Invoice) => void;
 }
 
-export const InvoiceList: React.FC<InvoiceListProps> = ({ invoices, onEdit, onDelete, onDownload, onPreview }) => {
+export const InvoiceList: React.FC<InvoiceListProps> = ({ invoices, onEdit, onCopy, onDelete, onDownload, onPreview }) => {
     const { t } = useTranslation();
     const [isEmailModalOpen, setIsEmailModalOpen] = useState(false);
     const [emailInvoice, setEmailInvoice] = useState<Invoice | null>(null);
@@ -148,6 +149,16 @@ export const InvoiceList: React.FC<InvoiceListProps> = ({ invoices, onEdit, onDe
                                                     title="Edit"
                                                 >
                                                     {ICONS.EDIT}
+                                                </button>
+                                            )}
+                                            {onCopy && (
+                                                <button
+                                                    onClick={() => onCopy(invoice)}
+                                                    className="text-gray-400 hover:text-indigo-600 transition-colors p-1"
+                                                    title="Copy Invoice"
+                                                    aria-label={`Copy invoice ${invoice.invoiceNumber}`}
+                                                >
+                                                    {ICONS.COPY}
                                                 </button>
                                             )}
                                             <button
